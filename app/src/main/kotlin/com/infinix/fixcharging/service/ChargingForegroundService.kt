@@ -3,6 +3,7 @@ package com.infinix.fixcharging.service
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.AppOpsManager
 import android.app.PendingIntent
 import android.app.Service
 import android.app.usage.UsageEvents
@@ -34,7 +35,12 @@ class ChargingForegroundService : Service() {
     private val serviceScope = CoroutineScope(Dispatchers.Default + Job())
     private lateinit var prefs: PreferencesManager
 
+    // @Volatile: written from serviceScope coroutines (Default/IO), read from the
+    // main-thread broadcast receiver. Without it the receiver can observe a stale
+    // value and stomp the game bypass on every ACTION_BATTERY_CHANGED.
+    @Volatile
     private var wasAutoBypassedGame = false
+    @Volatile
     private var wasAutoBypassed100 = false
     private var isChargerConnected = false
     private var currentBatteryLevel = 0
@@ -400,10 +406,14 @@ class ChargingForegroundService : Service() {
             return
         }
 
-        // 2. Query UsageEvents to detect current active foreground app
+        // 2. Query UsageEvents to detect current active foreground app.
+        // Window is 10 minutes: if the game was resumed long ago (charger plugged in
+        // mid-game, or auto-bypass enabled while already playing), a 60s window holds
+        // no ACTIVITY_RESUMED event and detection never fires. A PAUSED/STOPPED for
+        // the resumed package still clears it, so staleness is handled by ordering.
         val usageStatsManager = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return
         val now = System.currentTimeMillis()
-        val events = usageStatsManager.queryEvents(now - 60000, now)
+        val events = usageStatsManager.queryEvents(now - 600000, now)
 
         var foregroundPackage: String? = null
         var sawLifecycleEvent = false
@@ -460,6 +470,16 @@ class ChargingForegroundService : Service() {
         }
     }
 
+    private fun hasUsageAccess(): Boolean {
+        val appOps = getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false
+        val mode = appOps.checkOpNoThrow(
+            AppOpsManager.OPSTR_GET_USAGE_STATS,
+            android.os.Process.myUid(),
+            packageName
+        )
+        return mode == AppOpsManager.MODE_ALLOWED
+    }
+
     private fun updateNotification() {
         val title: String
         val content: String
@@ -473,6 +493,11 @@ class ChargingForegroundService : Service() {
                 title = "🎮 Mode: Bypass Charging Active"
                 content = "Power routed to motherboard • Device stays cool"
             }
+        } else if (isChargerConnected && prefs.isAutoBypassEnabled && !hasUsageAccess()) {
+            // Surface the silent failure: without Usage Access the game monitor
+            // cannot see foreground apps and auto-bypass will never engage.
+            title = "⚠️ Game Auto-Bypass Blocked"
+            content = "Grant Usage Access in Settings to detect selected games"
         } else if (isChargerConnected) {
             title = when (ChargingController.lastSelectedSpeed) {
                 ChargingSpeed.FAST -> "⚡ Mode: Fast Charge (68W)"
