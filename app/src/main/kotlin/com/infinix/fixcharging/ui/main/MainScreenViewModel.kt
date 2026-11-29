@@ -175,12 +175,23 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun toggleAutoBypass(enabled: Boolean) {
+        if (enabled && !checkUsageStatsPermission()) {
+            // Game Auto-Bypass is physically impossible without Usage Access:
+            // queryEvents/queryUsageStats return nothing, so detection never fires.
+            // Block the toggle instead of silently enabling a dead feature.
+            _actionStatus.value = "⚠️ Grant Usage Access first (Settings → Apps → Special access → Usage access)"
+            return
+        }
         prefs.isAutoBypassEnabled = enabled
         _autoBypassSettings.value = _autoBypassSettings.value.copy(isEnabled = enabled)
         if (enabled) {
             ChargingForegroundService.startService(getApplication())
             ChargingForegroundService.triggerBypassCheck(getApplication())
-            _actionStatus.value = "🎮 Game Auto-Bypass Enabled"
+            _actionStatus.value = if (prefs.selectedBypassPackages.isEmpty()) {
+                "🎮 Game Auto-Bypass Enabled — now pick your games"
+            } else {
+                "🎮 Game Auto-Bypass Enabled"
+            }
         } else {
             ChargingForegroundService.triggerBypassCheck(getApplication())
             if (!prefs.isNotificationEnabled && !prefs.isAutoBypass100Enabled) {
