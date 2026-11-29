@@ -117,13 +117,16 @@ object ChargingController {
 
     suspend fun setBypassCharging(enable: Boolean): Boolean = withContext(Dispatchers.IO) {
         if (enable) {
+            // Claim the state BEFORE touching nodes: concurrent speed enforcement
+            // (readTelemetry / ensureSpeedSettingsApplied) checks isBypassActive and
+            // must not re-apply a speed profile in the middle of these writes.
+            isBypassActive = true
             writeNode(NODE_CHIHIRO_LIMIT, "99")
             writeNode(NODE_HV_ENABLE, "0")
             writeNode(NODE_BYPASS, "1")
             writeNode(NODE_AICHG_DISABLE, "1")
             writeNode(NODE_TRAN_GAME_MODE, "1")
             writeNode(NODE_TRAN_STOP_CHG, "1")
-            isBypassActive = true
         } else {
             isBypassActive = false
             applySpeedSettings(lastSelectedSpeed, forceClearBypass = true)
@@ -182,6 +185,9 @@ object ChargingController {
     }
 
     fun ensureSpeedSettingsApplied(speed: ChargingSpeed) {
+        // Never "re-enforce" a speed profile while an auto bypass session owns the
+        // hardware state — doing so clears the bypass nodes mid-game.
+        if (isBypassActive) return
         val expectedKernelLimit = when (speed) {
             ChargingSpeed.SLOW -> "1000000"
             ChargingSpeed.NORMAL -> "2000000"
@@ -286,7 +292,7 @@ object ChargingController {
             }
             isInitializedFromPrefs = true
         }
-        if (isOnline && !bypassActive) {
+        if (isOnline && !bypassActive && !isBypassActive) {
             if (chargerJustConnected) {
                 applySpeedSettings(lastSelectedSpeed)
             } else if (telemetryTick % 4 == 0L) {
